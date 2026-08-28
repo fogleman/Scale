@@ -103,12 +103,25 @@ BOOL julia(int power, int max, int width, int height, double wx, double wy, doub
 
 + (NSData *)computePaletteWithGradient:(NSGradient *)gradient size:(int)size gamma:(double)gamma {
     int scaledSize = size / (int)[Common scaleFactor];
-    NSImage *image = [[NSImage alloc] initWithSize:CGSizeMake(scaledSize, 1)];
-    [image lockFocus];
+
+    // Do NOT draw via lockFocus/NSImage: on modern macOS the implicit backing
+    // store can be 16-bit float per component (NSFloatingPointSamplesBitmapFormat,
+    // 64 bits/pixel) instead of the 8-bit integer RGBA (32 bits/pixel) this code
+    // assumes when it later reads bitmapData as a raw unsigned int*. Force an
+    // explicit 8-bit-per-component sRGB bitmap context instead, so the layout is
+    // guaranteed regardless of display/window backing.
+    CGColorSpaceRef colorSpace = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGContextRef cgContext = CGBitmapContextCreate(NULL, scaledSize, 1, 8, scaledSize * 4,
+                                                     colorSpace, kCGImageAlphaPremultipliedLast);
+    CGColorSpaceRelease(colorSpace);
+
+    NSGraphicsContext *nsContext = [NSGraphicsContext graphicsContextWithCGContext:cgContext flipped:NO];
+    [NSGraphicsContext saveGraphicsState];
+    [NSGraphicsContext setCurrentContext:nsContext];
     [gradient drawFromPoint:CGPointMake(0, 0) toPoint:CGPointMake(scaledSize, 0) options:0];
-    NSBitmapImageRep *bitmap = [[NSBitmapImageRep alloc] initWithFocusedViewRect:NSMakeRect(0, 0, scaledSize, 1)];
-    [image unlockFocus];
-    unsigned int *data = (unsigned int *)bitmap.bitmapData;
+    [NSGraphicsContext restoreGraphicsState];
+
+    unsigned int *data = (unsigned int *)CGBitmapContextGetData(cgContext);
     int length = sizeof(unsigned int) * size;
     unsigned int *palette = malloc(length);
     int hi = size - 1;
@@ -117,6 +130,7 @@ BOOL julia(int power, int max, int width, int height, double wx, double wy, doub
         int x = hi * pow(p, gamma);
         palette[i] = data[x];
     }
+    CGContextRelease(cgContext);
     return [NSData dataWithBytesNoCopy:palette length:length];
 }
 
